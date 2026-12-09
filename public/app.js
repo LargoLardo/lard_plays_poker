@@ -20,9 +20,9 @@ const $ = (id) => document.getElementById(id);
 const ui = Object.fromEntries([
   "modelStatus", "nodesetSelect", "agentSeat", "userSeat", "agentStack", "userStack", "agentPosition", "userPosition", "agentCards", "userCards",
   "agentBet", "userBet", "pot", "board", "message", "street", "toCall", "lastAction", "actions",
-  "foldButton", "callButton", "raiseButton", "raiseSlider", "raiseOutput", "finishedActions", "newHandButton", "cancelNextHandButton",
+  "foldButton", "callButton", "raiseButton", "raiseSlider", "raiseInput", "raiseOutput", "finishedActions", "newHandButton", "cancelNextHandButton",
   "newHandTop", "newGameTop", "nextHandCountdown", "pokerTable", "controlPanel", "agentTag", "userTag", "rangePosition", "rangeHistory", "rangeStack", "rangeSize", "rangeGrid", "rangeFold", "rangeCall", "rangeRaise",
-  "foldBar", "callBar", "raiseBar", "rangeDetail", "spotCoverage", "advancedRaises", "raiseBreakdown",
+  "foldBar", "callBar", "raiseBar", "rangeDetail", "spotCoverage", "advancedRaises", "raiseBreakdown", "studyModel",
   "rangeSmallRaise", "rangePotRaise", "rangeAllIn", "smallRaiseBar", "potRaiseBar", "allInBar",
   "arenaForm", "arenaA", "arenaB", "arenaHands", "arenaSeed", "arenaRun", "arenaStatus", "arenaResult",
 ].map((id) => [id, $(id)]));
@@ -43,6 +43,9 @@ let nextHandTimeout = null;
 let nextHandTicker = null;
 let nextHandDeadline = 0;
 let nextHandCancelled = false;
+// The raise size. The slider and presets snap to its steps; a typed size is kept exactly.
+let raiseTarget = 3;
+let raiseTyped = false;
 // Display-only memory of what the table last drew, so renders animate changes.
 const drawn = { game: null, finished: false, street: 0, actions: 0, tags: {} };
 
@@ -404,6 +407,7 @@ function render() {
   ui.foldButton.disabled = !userTurn || call === 0;
   ui.callButton.querySelector("span").textContent = call ? `Call ${fmt(call).replace(" BB", "")}` : "Check";
   ui.raiseSlider.disabled = !userTurn;
+  ui.raiseInput.disabled = !userTurn;
   document.querySelectorAll("[data-size]").forEach((button) => { button.disabled = !userTurn; });
   if (userTurn) configureRaise();
 }
@@ -431,8 +435,28 @@ function configureRaise() {
   const min = minRaiseTo(), max = maxRaiseTo();
   ui.raiseSlider.min = min; ui.raiseSlider.max = max; ui.raiseSlider.step = 0.5;
   if (+ui.raiseSlider.value < min || +ui.raiseSlider.value > max) ui.raiseSlider.value = Math.min(max, Math.max(min, Math.max(...game.bets) + game.pot * 0.5));
-  ui.raiseOutput.textContent = fmt(+ui.raiseSlider.value);
+  ui.raiseInput.min = min; ui.raiseInput.max = max;
+  ui.raiseInput.closest("label").title = `Type a raise size from ${fmt(min)} to ${fmt(max)}`;
+  if (raiseTyped) {
+    raiseTarget = clampRaise(raiseTarget);
+    ui.raiseSlider.value = raiseTarget;
+  } else raiseTarget = +ui.raiseSlider.value;
+  showRaise();
   ui.raiseButton.disabled = max <= Math.max(...game.bets) || game.stacks[game.user] <= toCall(game.user);
+}
+
+function clampRaise(amount) { return Math.min(maxRaiseTo(), Math.max(minRaiseTo(), Math.round(amount * 100) / 100)); }
+
+function showRaise() {
+  ui.raiseOutput.textContent = fmt(raiseTarget);
+  if (document.activeElement !== ui.raiseInput) ui.raiseInput.value = Number(raiseTarget.toFixed(2));
+  ui.raiseInput.closest("label").classList.remove("out-of-range");
+}
+
+function raiseFromSlider() {
+  raiseTyped = false;
+  raiseTarget = +ui.raiseSlider.value;
+  showRaise();
 }
 
 function preflopHand(cards) {
@@ -499,6 +523,15 @@ function preflopDecisionContext() {
   };
 }
 
+// Fold, call, and raise; then small, pot, and all-in raises. Checked for color
+// vision deficiency and contrast against the dark study surface.
+const STUDY_COLORS = ["#4a8dc4", "#3ab880", "#cc5558"];
+const RAISE_COLORS = ["#c3963d", "#cc5558", "#ac8cdb"];
+const STUDY_SURFACE = "#0c1210";
+const rangeInfo = new Map();
+let selectedHand = null;
+let detailPrompt = "Hover or tap a hand to see its exact action mix.";
+
 const HISTORY_LABELS = { root:"Unopened — SB acts first", limped:"After SB limp", vs_open:"Facing open", vs_3bet:"Facing 3-bet", vs_4bet:"Facing 4-bet+" };
 
 function rangeHand(row, column) {
@@ -528,9 +561,10 @@ function initializeRangeExplorer() {
     return { position, stack, history, size, mask };
   });
   populateRangeFilters(0);
-  ui.rangeDetail.textContent = activeNodeset?.native
+  detailPrompt = activeNodeset?.native
     ? "Hover or tap a hand to see its preflop action mix."
     : "Hover or tap a hand to see its exact action mix.";
+  ui.studyModel.textContent = activeNodeset?.label || "Heuristic strategy";
   renderRange();
 }
 
@@ -569,8 +603,9 @@ function renderRange() {
   const totals = [0, 0, 0, 0, 0, 0];
   let totalCombos = 0;
   const cells = [];
-  const colors = ["#4d90c7", "#4dc78e", "#d75f61"];
-  const raiseColors = ["#e5b65f", "#d75f61", "#b898e8"];
+  const info = new Map();
+  const colors = STUDY_COLORS;
+  const raiseColors = RAISE_COLORS;
   const modeIndex = ACTIONS.indexOf(rangeMode);
   const availableMasks = [...new Set(rangeSpots.filter((s) => [s.position, s.stack, s.history, s.size].join("|") === spot).map((s) => s.mask).filter(Boolean))];
 
@@ -601,13 +636,7 @@ function renderRange() {
     if (rangeMode === "all" || (advanced && rangeMode === "raise")) {
       const distribution = rangeMode === "all" ? frequencies : raiseSizes.map((weight) => overall[2] > 0 ? weight / overall[2] : 0);
       const palette = rangeMode === "all" ? (advanced ? colors.slice(0, 2).concat(raiseColors) : colors) : raiseColors;
-      let edge = 0;
-      const segments = distribution.map((frequency, index) => {
-        const start = edge;
-        edge += frequency * 100;
-        return `${palette[index]} ${start}% ${edge}%`;
-      });
-      background = rangeMode === "raise" && overall[2] === 0 ? "#101c18" : `linear-gradient(90deg,${segments.join(",")})`;
+      background = rangeMode === "raise" && overall[2] === 0 ? "#101c18" : stackedGradient(distribution, palette);
       shownFrequency = rangeMode === "all" ? Math.max(...frequencies) : overall[2];
     } else {
       shownFrequency = overall[modeIndex];
@@ -618,13 +647,15 @@ function renderRange() {
       ? ` · Among raises: ${["Small", "Pot", "All-in"].map((label, a) => `${label} ${(raiseSizes[a] / overall[2] * 100).toFixed(1)}%`).join(", ")}`
       : " · No raises" : "";
     const title = `${hand.label} — Fold ${(overall[0] * 100).toFixed(1)}%, Call ${(overall[1] * 100).toFixed(1)}%, Raise ${(overall[2] * 100).toFixed(1)}%${split} · ${node[3].toLocaleString()} visits`;
-    cells.push(`<button class="range-cell" style="background:${background}" title="${title}" aria-label="${title}"><strong>${hand.label}</strong><small>${Math.round(shownFrequency * 100)}%</small></button>`);
+    info.set(hand.label, { hand, overall, raiseSizes:advanced ? raiseSizes : null, visits:node[3] });
+    const selected = hand.label === selectedHand ? " selected" : "";
+    cells.push(`<button class="range-cell${selected}" data-hand="${hand.label}" style="background:${background}" aria-label="${title}"><strong>${hand.label}</strong><small>${Math.round(shownFrequency * 100)}%</small></button>`);
   }
   ui.rangeGrid.innerHTML = cells.join("");
-  ui.rangeGrid.querySelectorAll(".range-cell:not(.missing)").forEach((cell) => {
-    cell.addEventListener("click", () => { ui.rangeDetail.textContent = cell.getAttribute("aria-label"); });
-    cell.addEventListener("mouseenter", () => { ui.rangeDetail.textContent = cell.getAttribute("aria-label"); });
-  });
+  rangeInfo.clear();
+  info.forEach((value, key) => rangeInfo.set(key, value));
+  if (!rangeInfo.has(selectedHand)) selectedHand = null;
+  renderHandDetail(rangeInfo.get(selectedHand));
   const averages = totals.map((total) => totalCombos ? total / totalCombos : 0);
   [ui.rangeFold, ui.rangeCall, ui.rangeRaise].forEach((element, index) => { element.textContent = `${(averages[index] * 100).toFixed(1)}%`; });
   [ui.foldBar, ui.callBar, ui.raiseBar].forEach((element, index) => { element.style.width = `${averages[index] * 100}%`; });
@@ -634,6 +665,45 @@ function renderRange() {
   [ui.smallRaiseBar, ui.potRaiseBar, ui.allInBar].forEach((element, index) => {
     element.style.width = `${totals[2] > 0 ? totals[index + 3] / totals[2] * 100 : 0}%`;
   });
+}
+
+// Stacked action shares, with a thin surface-colored gap between segments.
+function stackedGradient(distribution, palette) {
+  const stops = [];
+  let edge = 0;
+  distribution.forEach((frequency, index) => {
+    if (frequency <= 0) return;
+    const start = edge;
+    edge += frequency * 100;
+    if (stops.length) stops.push(`${STUDY_SURFACE} ${start}% calc(${start}% + 1px)`);
+    stops.push(`${palette[index]} ${stops.length ? `calc(${start}% + 1px)` : `${start}%`} ${edge}%`);
+  });
+  return `linear-gradient(90deg,${stops.join(",")})`;
+}
+
+const percent = (share) => `${(share * 100).toFixed(1)}%`;
+
+function frequencyBlock(rows) {
+  const bar = rows.map(([, share, color]) => `<i style="width:${share * 100}%;background:${color}"></i>`).join("");
+  const lines = rows.map(([label, share, color]) => `<div class="frequency-row"><span><i style="background:${color}"></i>${label}</span><strong>${percent(share)}</strong></div>`).join("");
+  return `<div class="frequency-bar">${bar}</div>${lines}`;
+}
+
+function renderHandDetail(detail) {
+  ui.rangeDetail.classList.toggle("empty", !detail);
+  if (!detail) {
+    ui.rangeDetail.textContent = detailPrompt;
+    return;
+  }
+  const { hand, overall, raiseSizes, visits } = detail;
+  const kind = hand.combos === 6 ? "Pair" : hand.combos === 4 ? "Suited" : "Offsuit";
+  const actions = [["Fold", overall[0], STUDY_COLORS[0]], ["Call", overall[1], STUDY_COLORS[1]], ["Raise", overall[2], STUDY_COLORS[2]]];
+  let raises = "";
+  if (raiseSizes) raises = overall[2] > 0
+    ? `<span class="eyebrow">Among raises</span>${frequencyBlock(["Small", "Pot", "All-in"].map((label, index) => [label, raiseSizes[index] / overall[2], RAISE_COLORS[index]]))}`
+    : '<p class="detail-note">No raises</p>';
+  ui.rangeDetail.innerHTML = `<div class="detail-head"><strong>${hand.label}</strong><span>${kind} · ${hand.combos} combos</span></div>`
+    + frequencyBlock(actions) + raises + `<p class="detail-note">${visits.toLocaleString()} visits</p>`;
 }
 
 function postflopDecisionContext() {
@@ -751,14 +821,34 @@ function weightedChoice(weights) {
 
 ui.foldButton.addEventListener("click", () => act("fold"));
 ui.callButton.addEventListener("click", () => act("check/call"));
-ui.raiseButton.addEventListener("click", () => act("raise", +ui.raiseSlider.value));
-ui.raiseSlider.addEventListener("input", () => { ui.raiseOutput.textContent = fmt(+ui.raiseSlider.value); });
+ui.raiseButton.addEventListener("click", () => act("raise", raiseTarget));
+ui.raiseSlider.addEventListener("input", raiseFromSlider);
 document.querySelectorAll("[data-size]").forEach((button) => button.addEventListener("click", () => {
   const size = button.dataset.size;
   const target = size === "allin" ? maxRaiseTo() : Math.max(...game.bets) + (game.pot + game.bets[0] + game.bets[1]) * Number(size);
   ui.raiseSlider.value = Math.min(maxRaiseTo(), Math.max(minRaiseTo(), target));
-  ui.raiseOutput.textContent = fmt(+ui.raiseSlider.value);
+  raiseFromSlider();
 }));
+// A typed size takes effect as you type; the box shows the legal size once you leave it.
+ui.raiseInput.addEventListener("input", () => {
+  const typed = Number(ui.raiseInput.value);
+  if (ui.raiseInput.value === "" || !Number.isFinite(typed) || game.actor !== game.user) return;
+  raiseTyped = true;
+  raiseTarget = clampRaise(typed);
+  ui.raiseSlider.value = raiseTarget;
+  ui.raiseOutput.textContent = fmt(raiseTarget);
+  ui.raiseInput.closest("label").classList.toggle("out-of-range", raiseTarget !== Math.round(typed * 100) / 100);
+});
+ui.raiseInput.addEventListener("change", () => {
+  ui.raiseInput.value = Number(raiseTarget.toFixed(2));
+  ui.raiseInput.closest("label").classList.remove("out-of-range");
+});
+ui.raiseInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter") return;
+  event.preventDefault();
+  ui.raiseInput.dispatchEvent(new Event("change"));
+  if (!ui.raiseButton.disabled) ui.raiseButton.click();
+});
 ui.newHandButton.addEventListener("click", () => bankroll.some((stack) => stack < 1) ? startNewGame() : newHand());
 ui.cancelNextHandButton.addEventListener("click", cancelNextHand);
 ui.newHandTop.addEventListener("click", newHand);
@@ -769,7 +859,10 @@ ui.arenaForm.addEventListener("submit", async (event) => {
   if (ui.arenaRun.disabled) return;
   const selected = [ui.arenaA, ui.arenaB].map((select) => ({ id:select.value, label:select.selectedOptions[0].textContent }));
   ui.arenaRun.disabled = true;
-  ui.arenaResult.replaceChildren();
+  ui.arenaRun.textContent = "Running…";
+  ui.arenaForm.classList.add("running");
+  ui.arenaResult.innerHTML = '<div class="arena-skeleton" aria-hidden="true"><i></i><i></i><i></i></div>';
+  ui.arenaStatus.dataset.state = "running";
   ui.arenaStatus.textContent = "Running duplicate deals…";
   try {
     const response = await fetch("/api/arena", {
@@ -778,29 +871,71 @@ ui.arenaForm.addEventListener("submit", async (event) => {
     });
     const report = await response.json();
     if (!response.ok) throw new Error(report.error || "Match failed");
-    ui.arenaResult.innerHTML = '<table><thead><tr><th>Checkpoint</th><th>Net BB</th><th>BB/100 · 95% interval</th><th>Wins / losses / ties</th><th>Trained decisions</th></tr></thead><tbody></tbody></table>';
-    [report.a, report.b].forEach((agent, index) => {
-      const row = document.createElement("tr");
-      const interval = agent.ci95_bb_per_100?.map((number) => number.toFixed(2)).join(" to ") || "not enough pairs";
-      const c = agent.coverage;
-      for (const value of [selected[index].label, agent.net_bb.toFixed(2), `${agent.bb_per_100.toFixed(2)} (${interval})`,
-        `${agent.wins.toLocaleString()} / ${agent.losses.toLocaleString()} / ${agent.ties.toLocaleString()}`,
-        `${c.trained.toLocaleString()} / ${c.decisions.toLocaleString()}${c.translated_actions ? ` · ${c.translated_actions.toLocaleString()} translated` : ""}${c.off_tree_decisions ? ` · ${c.off_tree_decisions.toLocaleString()} off-tree` : ""}`]) {
-        const cell = document.createElement("td");
-        cell.textContent = value;
-        row.append(cell);
-      }
-      ui.arenaResult.querySelector("tbody").append(row);
-    });
+    renderArenaReport(report, selected);
     const interval = report.a.ci95_bb_per_100;
     const conclusion = !interval ? "Run more pairs for an interval." : interval[0] > 0 ? "A leads in this match." : interval[1] < 0 ? "B leads in this match." : "No clear winner at 95% confidence.";
+    ui.arenaStatus.dataset.state = "done";
     ui.arenaStatus.textContent = `${report.hands.toLocaleString()} hands · ${report.duplicate_pairs.toLocaleString()} duplicate deals · ${report.samples} equity samples · ${report.elapsed_seconds.toFixed(2)}s. ${conclusion}`;
   } catch (error) {
+    ui.arenaResult.replaceChildren();
+    ui.arenaStatus.dataset.state = "error";
     ui.arenaStatus.textContent = error.message;
   } finally {
     ui.arenaRun.disabled = false;
+    ui.arenaRun.textContent = "Run match";
+    ui.arenaForm.classList.remove("running");
   }
 });
+
+const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+const signed = (number) => `${number > 0 ? "+" : ""}${number.toFixed(2)}`;
+
+// A verdict, A's win rate with its 95% interval around zero, and the full numbers.
+function renderArenaReport(report, selected) {
+  const interval = report.a.ci95_bb_per_100;
+  const rate = report.a.bb_per_100;
+  const leader = !interval ? "none" : interval[0] > 0 ? "a" : interval[1] < 0 ? "b" : "none";
+  const names = selected.map((item) => escapeHtml(item.label));
+  const headline = leader === "a" ? `${names[0]} leads` : leader === "b" ? `${names[1]} leads` : interval ? "No clear winner" : "Too few deals to call";
+  const span = Math.max(1, Math.abs(rate), ...(interval || []).map(Math.abs)) * 1.15;
+  const x = (value) => 50 + value / span * 50;
+  const intervalText = interval ? `${signed(interval[0])} to ${signed(interval[1])}` : "not enough pairs";
+  const pointShift = x(rate) > 82 ? "-100%" : x(rate) < 18 ? "0%" : "-50%";
+  const range = interval
+    ? `<span class="ci-range" style="left:${x(interval[0])}%;width:${x(interval[1]) - x(interval[0])}%" title="95% interval ${intervalText} BB/100"></span>` : "";
+  const coverage = (c) => `${(c.decisions ? c.trained / c.decisions * 100 : 0).toFixed(1)}%<small>${c.trained.toLocaleString()} / ${c.decisions.toLocaleString()}`
+    + `${c.translated_actions ? ` · ${c.translated_actions.toLocaleString()} translated` : ""}${c.off_tree_decisions ? ` · ${c.off_tree_decisions.toLocaleString()} off-tree` : ""}</small>`;
+  const rows = [report.a, report.b].map((agent, index) => {
+    const cells = [
+      ["Checkpoint", `<b class="side-badge">${"AB"[index]}</b>${names[index]}`],
+      ["Net BB", signed(agent.net_bb)],
+      ["BB/100", signed(agent.bb_per_100)],
+      ["95% interval", agent.ci95_bb_per_100 ? `${signed(agent.ci95_bb_per_100[0])} to ${signed(agent.ci95_bb_per_100[1])}` : "not enough pairs"],
+      ["Wins / losses / ties", `${agent.wins.toLocaleString()} / ${agent.losses.toLocaleString()} / ${agent.ties.toLocaleString()}`],
+      ["Trained decisions", coverage(agent.coverage)],
+    ];
+    return `<tr class="side-${"ab"[index]}">${cells.map(([label, value]) => `<td data-label="${label}">${value}</td>`).join("")}</tr>`;
+  }).join("");
+  ui.arenaResult.innerHTML = `
+    <div class="arena-verdict panel-card" data-leader="${leader}">
+      <div class="verdict-copy">
+        <span class="eyebrow">Result</span>
+        <strong>${headline}</strong>
+        <span>A ${signed(rate)} BB/100 · 95% interval ${intervalText}</span>
+      </div>
+      <div class="ci-chart" role="img" aria-label="Checkpoint A wins ${rate.toFixed(2)} BB per 100 hands; 95% interval ${intervalText}">
+        <div class="ci-track">
+          <span class="ci-zero"></span>${range}
+          <span class="ci-point" style="left:${x(rate)}%" title="${signed(rate)} BB/100"><em style="translate:${pointShift} 0">${signed(rate)}</em></span>
+        </div>
+        <div class="ci-axis"><span>B ahead</span><span>0</span><span>A ahead</span></div>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Checkpoint</th><th>Net BB</th><th>BB/100</th><th>95% interval</th><th>Wins / losses / ties</th><th>Trained decisions</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
 [ui.rangePosition, ui.rangeStack, ui.rangeHistory, ui.rangeSize].forEach((filter, index) => filter.addEventListener("change", () => {
   populateRangeFilters(index + 1);
   renderRange();
@@ -811,6 +946,18 @@ document.querySelectorAll("[data-range-action]").forEach((button) => button.addE
   renderRange();
 }));
 ui.advancedRaises.addEventListener("change", renderRange);
+const handCell = (event) => event.target.closest?.(".range-cell:not(.missing)");
+ui.rangeGrid.addEventListener("mouseover", (event) => { const cell = handCell(event); if (cell) renderHandDetail(rangeInfo.get(cell.dataset.hand)); });
+ui.rangeGrid.addEventListener("focusin", (event) => { const cell = handCell(event); if (cell) renderHandDetail(rangeInfo.get(cell.dataset.hand)); });
+ui.rangeGrid.addEventListener("mouseleave", () => renderHandDetail(rangeInfo.get(selectedHand)));
+ui.rangeGrid.addEventListener("click", (event) => {
+  const cell = handCell(event);
+  if (!cell) return;
+  selectedHand = cell.dataset.hand;
+  ui.rangeGrid.querySelectorAll(".range-cell.selected").forEach((item) => item.classList.remove("selected"));
+  cell.classList.add("selected");
+  renderHandDetail(rangeInfo.get(selectedHand));
+});
 document.querySelectorAll(".session-popover button").forEach((button) => button.addEventListener("click", () => { $("sessionMenu").open = false; }));
 document.addEventListener("click", (event) => {
   if (!$("sessionMenu").contains(event.target)) $("sessionMenu").open = false;

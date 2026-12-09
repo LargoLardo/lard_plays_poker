@@ -216,7 +216,7 @@ try {
   assert.equal(await native.locator("#rangeRaise").textContent(), "46.7%", "Conditional raise shares preserve overall frequency");
   const advancedHand = native.locator('#rangeGrid [aria-label^="AKo "]');
   assert.match(await advancedHand.getAttribute("aria-label"), /Small 20.0%, Pot 30.0%, All-in 50.0%/);
-  assert.match(await advancedHand.getAttribute("style"), /#e5b65f.*#d75f61.*#b898e8/);
+  assert.match(await advancedHand.getAttribute("style"), /#c3963d.*#cc5558.*#ac8cdb/);
   assert.equal(await advancedHand.locator("small").textContent(), "70%", "The Raise view labels total raise frequency");
   assert.match(await native.locator('#rangeGrid [aria-label^="AA "]').getAttribute("aria-label"), /No raises/);
   assert.equal(await native.locator('#rangeGrid [aria-label^="KK "]').isDisabled(), true, "Sparse raise splits remain excluded");
@@ -250,7 +250,9 @@ try {
   assert.doesNotMatch(await advancedHand.getAttribute("aria-label"), /Among raises/);
   await native.locator("#playTab").click();
   await native.locator("#raiseSlider").fill("3.5");
+  assert.equal(await native.locator("#raiseInput").inputValue(), "3.5", "The typed size follows the slider");
   await native.locator("#raiseButton").click();
+  assert.equal(await native.locator("#raiseInput").isDisabled(), true, "Sizes can't be typed on Lard's turn");
   await native.clock.runFor(2100);
   await native.waitForFunction(() => document.getElementById("lastAction").textContent.includes("Lard raises"));
   assert.match(await native.locator("#lastAction").textContent(), /10.5 BB/);
@@ -433,7 +435,16 @@ try {
   await forceCalls(reduced, [1, 0, 0, 50_000]);
   await reduced.goto(url);
   await waitForMove(reduced);
-  await reduced.locator("#raiseButton").click();
+  // A typed raise is clamped to the legal range and Enter submits it.
+  await reduced.locator("#raiseInput").fill("500");
+  assert.equal(await reduced.locator("#raiseOutput").textContent(), "100 BB");
+  assert.equal(await reduced.locator(".raise-amount.out-of-range").count(), 1);
+  await reduced.locator("#raiseInput").fill("1");
+  assert.equal(await reduced.locator("#raiseOutput").textContent(), "2 BB");
+  await reduced.locator("#raiseInput").fill("7.3");
+  assert.equal(await reduced.locator("#raiseOutput").textContent(), "7.3 BB");
+  assert.equal(await reduced.locator(".raise-amount.out-of-range").count(), 0);
+  await reduced.locator("#raiseInput").press("Enter");
   await reduced.waitForSelector("#finishedActions:not(.hidden)");
   await reduced.locator("#cancelNextHandButton").click();
   await settle(reduced);
@@ -442,7 +453,7 @@ try {
   assert.equal(await reduced.locator("#agentCards .card-face").count(), 0);
   assert.equal(await reduced.locator("#agentSeat.mucked").count(), 1);
   assert.equal(await reduced.locator("#agentTag").textContent(), "Fold");
-  assert.match(await reduced.locator("#userTag").textContent(), /^Wins /);
+  assert.match(await reduced.locator("#userTag").textContent(), /^Wins 8.3 BB/);
   await assertFits(reduced);
   await screenshot(reduced, "table-reduced-motion-fold");
   await reduced.close();

@@ -91,6 +91,10 @@
               <button data-size="0.5">½ pot</button><button data-size="1">Pot</button><button data-size="allin">All-in</button>
             </div>
             <input id="raiseSlider" type="range" min="2" max="100" step="0.5" value="3" aria-label="Raise amount" />
+            <label class="raise-amount" title="Type a raise size in big blinds">
+              <input id="raiseInput" type="number" inputmode="decimal" min="2" max="100" step="any" value="3" aria-label="Raise to, in big blinds" />
+              <span aria-hidden="true">BB</span>
+            </label>
           </div>
           <button id="foldButton" class="action fold" aria-keyshortcuts="F"><span>Fold</span><kbd aria-hidden="true">F</kbd></button>
           <button id="callButton" class="action call" aria-keyshortcuts="C"><span>Call 0.5</span><kbd aria-hidden="true">C</kbd></button>
@@ -106,59 +110,81 @@
 
       </div>
 
-      <section id="strategyPanel" class="range-panel tab-panel hidden" role="tabpanel" aria-labelledby="studyTab">
-        <div class="range-header">
+      <section id="strategyPanel" class="page-panel study-panel tab-panel hidden" role="tabpanel" aria-labelledby="studyTab">
+        <header class="page-head">
           <div>
+            <span class="eyebrow">Study</span>
             <h2 id="rangeTitle">Preflop range</h2>
           </div>
-        </div>
+          <span id="studyModel" class="model-chip">V1 · 10M</span>
+        </header>
 
-        <div class="spot-filters" aria-label="Decision spot filters">
-          <label><span>Position</span><select id="rangePosition"></select></label>
-          <label><span>Stack depth</span><select id="rangeStack"></select></label>
-          <label><span>Decision</span><select id="rangeHistory"></select></label>
-          <label><span>Facing size</span><select id="rangeSize"></select></label>
-        </div>
-        <p id="spotCoverage" class="spot-coverage" aria-live="polite"></p>
+        <div class="study-layout">
+          <div class="study-controls panel-card">
+            <div class="spot-filters" aria-label="Decision spot filters">
+              <label><span>Position</span><select id="rangePosition"></select></label>
+              <label><span>Stack depth</span><select id="rangeStack"></select></label>
+              <label class="wide"><span>Decision</span><select id="rangeHistory"></select></label>
+              <label class="wide"><span>Facing size</span><select id="rangeSize"></select></label>
+            </div>
+            <p id="spotCoverage" class="spot-coverage" aria-live="polite"></p>
+            <div class="range-toolbar">
+              <div class="segmented" role="group" aria-label="Range display mode">
+                <button class="range-mode active" data-range-action="all">Mixed</button>
+                <button class="range-mode fold-mode" data-range-action="fold"><i></i>Fold</button>
+                <button class="range-mode call-mode" data-range-action="check/call"><i></i>Call</button>
+                <button class="range-mode raise-mode" data-range-action="raise"><i></i>Raise</button>
+              </div>
+              <label class="advanced-raise-option" title="Select a V3 checkpoint to view individual raise sizes."><input id="advancedRaises" type="checkbox" role="switch" disabled /> Split raise sizes</label>
+            </div>
+          </div>
 
-        <div class="range-toolbar" aria-label="Range display mode">
-          <button class="range-mode active" data-range-action="all">Mixed strategy</button>
-          <button class="range-mode fold-mode" data-range-action="fold"><i></i> Fold</button>
-          <button class="range-mode call-mode" data-range-action="check/call"><i></i> Call</button>
-          <button class="range-mode raise-mode" data-range-action="raise"><i></i> Raise</button>
-          <label class="advanced-raise-option" title="Select a V3 checkpoint to view individual raise sizes."><input id="advancedRaises" type="checkbox" disabled /> Advanced raises</label>
-        </div>
-
-        <div class="range-content">
           <div class="range-grid-wrap">
             <div id="rangeGrid" class="range-grid" aria-label="13 by 13 starting-hand strategy matrix"></div>
           </div>
-          <aside class="range-summary">
-            <span class="eyebrow">Weighted frequency</span>
-            <div class="frequency-row"><span><i class="fold-dot"></i>Fold</span><strong id="rangeFold">0%</strong></div>
-            <div class="frequency-row"><span><i class="call-dot"></i>Call</span><strong id="rangeCall">0%</strong></div>
-            <div class="frequency-row"><span><i class="raise-dot"></i>Raise</span><strong id="rangeRaise">0%</strong></div>
-            <div class="frequency-bar"><i id="foldBar"></i><i id="callBar"></i><i id="raiseBar"></i></div>
-            <div id="raiseBreakdown" class="raise-breakdown hidden">
-              <span class="eyebrow">Among raises</span>
-              <div class="frequency-row"><span><i class="small-raise-dot"></i>Small</span><strong id="rangeSmallRaise">—</strong></div>
-              <div class="frequency-row"><span><i class="pot-raise-dot"></i>Pot</span><strong id="rangePotRaise">—</strong></div>
-              <div class="frequency-row"><span><i class="all-in-dot"></i>All-in</span><strong id="rangeAllIn">—</strong></div>
-              <div class="frequency-bar raise-distribution"><i id="smallRaiseBar"></i><i id="potRaiseBar"></i><i id="allInBar"></i></div>
+
+          <div class="study-readout">
+            <div id="rangeDetail" class="hand-detail panel-card" aria-live="polite">Hover or tap a hand to see its exact action mix.</div>
+            <div class="range-summary panel-card">
+              <span class="eyebrow">Whole range</span>
+              <div class="frequency-bar"><i id="foldBar"></i><i id="callBar"></i><i id="raiseBar"></i></div>
+              <div class="frequency-row"><span><i class="fold-dot"></i>Fold</span><strong id="rangeFold">0%</strong></div>
+              <div class="frequency-row"><span><i class="call-dot"></i>Call</span><strong id="rangeCall">0%</strong></div>
+              <div class="frequency-row"><span><i class="raise-dot"></i>Raise</span><strong id="rangeRaise">0%</strong></div>
+              <div id="raiseBreakdown" class="raise-breakdown hidden">
+                <span class="eyebrow">Among raises</span>
+                <div class="frequency-bar raise-distribution"><i id="smallRaiseBar"></i><i id="potRaiseBar"></i><i id="allInBar"></i></div>
+                <div class="frequency-row"><span><i class="small-raise-dot"></i>Small</span><strong id="rangeSmallRaise">—</strong></div>
+                <div class="frequency-row"><span><i class="pot-raise-dot"></i>Pot</span><strong id="rangePotRaise">—</strong></div>
+                <div class="frequency-row"><span><i class="all-in-dot"></i>All-in</span><strong id="rangeAllIn">—</strong></div>
+              </div>
             </div>
-            <p id="rangeDetail" aria-live="polite">Hover or tap a hand to see its exact action mix.</p>
-          </aside>
+          </div>
         </div>
       </section>
-      <section id="arenaPanel" class="range-panel tab-panel hidden" role="tabpanel" aria-labelledby="arenaTab">
-        <form id="arenaForm" class="arena-form">
-          <label><span>Checkpoint A</span><select id="arenaA" required></select></label>
-          <label><span>Checkpoint B</span><select id="arenaB" required></select></label>
-          <label><span>Hands</span><input id="arenaHands" type="number" min="2" max="1000000" step="2" value="10000" required /></label>
-          <label><span>Seed</span><input id="arenaSeed" type="number" min="0" max="4294967295" step="1" value="1" required /></label>
-          <button id="arenaRun" class="button primary" type="submit" disabled>Run match</button>
+
+      <section id="arenaPanel" class="page-panel arena-panel tab-panel hidden" role="tabpanel" aria-labelledby="arenaTab">
+        <header class="page-head">
+          <div>
+            <span class="eyebrow">Arena</span>
+            <h2>Head-to-head match</h2>
+          </div>
+        </header>
+
+        <form id="arenaForm" class="arena-form panel-card">
+          <div class="matchup">
+            <label class="contender"><span><b class="side-badge">A</b>Checkpoint A</span><select id="arenaA" required></select></label>
+            <span class="versus" aria-hidden="true">vs</span>
+            <label class="contender side-b"><span><b class="side-badge">B</b>Checkpoint B</span><select id="arenaB" required></select></label>
+          </div>
+          <div class="match-settings">
+            <label><span>Hands</span><input id="arenaHands" type="number" min="2" max="1000000" step="2" value="10000" required /></label>
+            <label><span>Seed</span><input id="arenaSeed" type="number" min="0" max="4294967295" step="1" value="1" required /></label>
+            <button id="arenaRun" class="button primary" type="submit" disabled>Run match</button>
+          </div>
+          <p class="arena-note">100 BB stacks. Each deal is played twice with seats swapped. Uses averaged strategies, with uniform play for missing nodes; preflop-only agents check/call later streets.</p>
         </form>
-        <p class="arena-note">100 BB stacks. Each deal is played twice with seats swapped. Uses averaged strategies, with uniform play for missing nodes; preflop-only agents check/call later streets.</p>
+
         <p id="arenaStatus" class="arena-status" role="status">Start locally with npm run dev to compare checkpoints.</p>
         <div id="arenaResult" class="arena-result"></div>
       </section>
