@@ -9,7 +9,6 @@ nodesets
 checkpoints/*-snapshots/
 node_modules
 .vercel
-public/table-scene.bundle.js
 public/models/
 public/nodesets.json
 artifacts/

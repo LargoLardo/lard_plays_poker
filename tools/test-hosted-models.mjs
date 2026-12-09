@@ -96,7 +96,7 @@ try {
     { a:"v3", b:"v2", hands:100002 }, { a:"v3", b:"v2", seed:-1 }]) assert.equal((await match(invalid)).status, 400);
   assert.equal((await fetch(url + "/api/arena")).status, 405);
   console.log("Hosted arena parity passed: V1/V2/V3, baselines, mirrored policies, concurrency and invalid requests.");
-  browser = await chromium.launch({ args:["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  browser = await chromium.launch();
   const page = await browser.newPage({ viewport:{ width:1440, height:960 } });
   await page.addInitScript(() => localStorage.setItem("lard-plays-poker-nodeset", "v3"));
   const errors = [];

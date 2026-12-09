@@ -35,60 +35,72 @@
     <main>
       <div id="gameplayPanel" class="tab-panel" role="tabpanel" aria-labelledby="playTab">
       <section id="tableScene" class="table-shell" aria-label="Heads-up poker table">
-        <canvas id="tableCanvas" aria-hidden="true"></canvas>
-        <span id="handNumber" class="sr-only">Hand 01</span>
-        <p id="sceneNotice" class="scene-notice hidden" role="status">3D is unavailable. You can still play at the table.</p>
-        <div class="felt">
+        <div id="pokerTable" class="poker-table">
+          <div class="felt" aria-hidden="true"></div>
+
           <div id="agentSeat" class="seat opponent-seat">
-            <div class="player-copy"><span>Lard</span><strong id="agentStack">100.0 BB</strong></div>
-            <span id="agentPosition" class="position">BB</span>
-            <div id="agentCards" class="hole-cards" aria-label="Agent cards"></div>
+            <div class="plate">
+              <span class="avatar" aria-hidden="true">L</span>
+              <span class="player-copy"><span>Lard</span><strong id="agentStack">100 BB</strong></span>
+              <span id="agentPosition" class="position">BB</span>
+            </div>
+            <div class="seat-cards">
+              <span id="agentTag" class="seat-tag" aria-hidden="true"></span>
+              <div id="agentCards" class="hole-cards" aria-label="Lard's cards"></div>
+              <span class="dealer-button" aria-hidden="true">D</span>
+            </div>
           </div>
 
           <div id="agentBet" class="bet agent-bet hidden"><span class="chip"></span><strong>0</strong></div>
 
           <div class="center-table">
+            <div id="potLabel" class="pot-label"><span class="chip pot-chip" aria-hidden="true"></span><span>Pot</span><strong id="pot">1.5 BB</strong></div>
             <div id="board" class="board" aria-label="Community cards"></div>
           </div>
 
           <div id="userBet" class="bet user-bet hidden"><span class="chip"></span><strong>0</strong></div>
 
+          <div id="userSeat" class="seat user-seat">
+            <div class="seat-cards">
+              <span id="userTag" class="seat-tag" aria-hidden="true"></span>
+              <div id="userCards" class="hole-cards" aria-label="Your cards"></div>
+              <span class="dealer-button" aria-hidden="true">D</span>
+            </div>
+            <div class="plate">
+              <span class="avatar" aria-hidden="true">Y</span>
+              <span class="player-copy"><span>You</span><strong id="userStack">100 BB</strong></span>
+              <span id="userPosition" class="position">SB</span>
+            </div>
+          </div>
         </div>
       </section>
 
-      <section class="control-panel" aria-label="Poker actions">
-        <div class="hand-meta">
-          <div id="userSeat" class="seat user-seat">
-            <span class="sr-only">Your stack</span><strong id="userStack">100 BB</strong>
-            <span id="userPosition" class="position dealer">SB</span>
-            <div id="userCards" class="hole-cards" aria-label="Your cards"></div>
+      <section id="controlPanel" class="control-panel" aria-label="Poker actions">
+        <div class="status-bar">
+          <div class="hand-info"><span id="street" class="street">Preflop</span><span id="handNumber">Hand 01</span></div>
+          <div class="status-copy">
+            <strong id="message" class="message" role="status">Setting the table…</strong>
+            <span id="lastAction" class="last-action">Blinds posted</span>
           </div>
-          <div id="potLabel" class="pot-label"><span>Pot</span><strong id="pot">1.5 BB</strong></div>
-          <strong id="street" class="street">Preflop</strong>
-          <strong id="message" class="message" role="status">Setting the table…</strong>
-          <strong id="lastAction" class="last-action">Blinds posted</strong>
-          <strong id="toCall" class="sr-only">0.5 BB</strong>
+          <span id="toCall" class="sr-only">0.5 BB</span>
         </div>
 
         <div id="actions" class="actions">
-          <button id="foldButton" class="action fold" aria-keyshortcuts="F"><span>Fold</span></button>
-          <button id="callButton" class="action call" aria-keyshortcuts="C"><span>Call 0.5</span></button>
           <div class="raise-control">
-            <div class="raise-row">
-              <span>Raise to</span><output id="raiseOutput">3 BB</output>
-            </div>
-            <input id="raiseSlider" type="range" min="2" max="100" step="0.5" value="3" aria-label="Raise amount" />
             <div class="sizing-buttons">
               <button data-size="0.5">½ pot</button><button data-size="1">Pot</button><button data-size="allin">All-in</button>
             </div>
+            <input id="raiseSlider" type="range" min="2" max="100" step="0.5" value="3" aria-label="Raise amount" />
           </div>
-          <button id="raiseButton" class="action raise" aria-keyshortcuts="R"><span>Raise</span></button>
+          <button id="foldButton" class="action fold" aria-keyshortcuts="F"><span>Fold</span><kbd aria-hidden="true">F</kbd></button>
+          <button id="callButton" class="action call" aria-keyshortcuts="C"><span>Call 0.5</span><kbd aria-hidden="true">C</kbd></button>
+          <button id="raiseButton" class="action raise" aria-keyshortcuts="R"><span>Raise to</span> <output id="raiseOutput">3 BB</output><kbd aria-hidden="true">R</kbd></button>
         </div>
 
         <div id="finishedActions" class="finished-actions hidden">
-          <button id="newHandButton" class="button primary">Deal now</button>
+          <small id="nextHandCountdown" class="finished-copy" aria-live="polite"></small>
           <button id="cancelNextHandButton" class="button">Cancel auto-deal</button>
-          <span class="finished-copy"><strong id="resultDetail"></strong><small id="nextHandCountdown" aria-live="polite"></small></span>
+          <button id="newHandButton" class="button primary">Deal now</button>
         </div>
       </section>
 

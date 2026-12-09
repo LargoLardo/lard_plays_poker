@@ -5,7 +5,6 @@
 Cards, bets, and chip stacks follow the selected strategy, starting with the
 bundled 10-million-iteration full-game model. The filterable 13x13 strategy explorer lives in Study, and the
 player's stack persists between completed hands in browser storage.
-Browsers without WebGL use a playable flat table automatically.
 
 For the quickest local development server, run:
 
@@ -14,15 +13,14 @@ npm install
 npm run dev
 ```
 
-Then open `http://localhost:8000`. The build bundles Three.js locally, so no
-CDN is needed to load the scene. After `npm run build`, you can also serve
+Then open `http://localhost:8000`. After `npm run build`, you can also serve
 `public/` with any static server. To reproduce Vercel's development routing,
 run `npx vercel dev` instead. You can also import the repository into Vercel and
 deploy with the default settings. No environment variables or database are
 required. Run `npm run test:web` for the strategy checks. For the browser
 checks, run `npx playwright install chromium` once, then `npm run test:ui`.
 The browser checks cover betting, every street, showdown, mobile layout,
-the strategy explorer, and the fallback table. Screenshots go to `artifacts/`.
+the strategy explorer, and reduced motion. Screenshots go to `artifacts/`.
 
 Open **••• → Nodeset** to choose a local `.bin` or `.pkl` checkpoint, including
 iteration snapshots under `nodesets/`. Study updates immediately; Play uses the
@@ -73,7 +71,7 @@ Use `--fallback call` for check/call fallback instead. To compare the original
 the current duplicate pair and returns a partial report. These results measure
 the selected matchup and evaluation settings.
 
-If the scene is already built, start the same frontend directly with
+If the app is already built, start the same frontend directly with
 `venv/bin/python tools/serve.py` (Windows: `py -3 tools/serve.py`). C++ selections
 need the same C++17 compiler as training; Python selections need the training
 dependencies. `npm run dev` now uses this server. A plain static server or

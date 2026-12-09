@@ -18,7 +18,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(404); res.end();
   }
 });
-const browser = await chromium.launch({ args: ["--enable-webgl", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const browser = await chromium.launch();
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const url = `http://127.0.0.1:${server.address().port}`;
 await mkdir("artifacts", { recursive: true });
@@ -32,7 +32,12 @@ async function pageFor(options = {}) {
 async function waitForMove(page) {
   await page.waitForFunction(() => !document.getElementById("callButton").disabled);
 }
+// Wait for every card, chip, and tag animation that ends on its own.
+async function settle(page) {
+  await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running" || animation.effect.getComputedTiming().endTime === Infinity));
+}
 async function assertFits(page) {
+  await settle(page);
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "The page must not scroll horizontally");
   for (const button of await page.locator('.view-tab, #sessionMenu summary, .actions button').all()) {
     const box = await button.boundingBox();
@@ -42,14 +47,20 @@ async function assertFits(page) {
     const box = await page.locator(`#${id}`).boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= page.viewportSize().width, `${id} must stay inside the viewport`);
   }
+  // Top to bottom, nothing on the felt may overlap.
+  const rows = await page.evaluate(() => ["agentCards", "agentBet", "potLabel", "board", "userBet", "userCards"].map((id) => {
+    const { top, bottom } = document.getElementById(id).getBoundingClientRect();
+    return { id, top, bottom };
+  }));
+  rows.slice(1).forEach((row, index) => assert.ok(rows[index].bottom <= row.top + 1, `${rows[index].id} must not overlap ${row.id}`));
 }
 async function screenshot(page, name) {
   await page.screenshot({ path: `artifacts/${name}.png`, fullPage: true });
 }
-async function forceCalls(page) {
+async function forceCalls(page, weights = [0, 1, 0, 50_000]) {
   for (const file of ["preflop-model.json", "postflop-model.json"]) {
     const nodes = JSON.parse(await readFile(`public/${file}`, "utf8"));
-    for (const key of Object.keys(nodes)) nodes[key] = [0, 1, 0, 50_000];
+    for (const key of Object.keys(nodes)) nodes[key] = weights;
     await page.route(`**/${file}`, (route) => route.fulfill({ json: nodes }));
   }
 }
@@ -57,23 +68,16 @@ async function forceCalls(page) {
 try {
   // Load the real model first, to catch import and initialization regressions.
   const smoke = await pageFor();
-  const handAssets = new Set();
-  smoke.on("response", (response) => {
-    if (response.url().endsWith(".glb") && response.ok()) handAssets.add(response.url().split("/").at(-1));
-  });
   await smoke.goto(url);
-  await smoke.waitForSelector(".scene-ready");
-  await smoke.waitForFunction(() => document.querySelectorAll("#userCards .card").length === 2);
-  assert.equal(await smoke.locator("#tableScene").getAttribute("data-view"), "first-person");
+  await smoke.waitForFunction(() => document.querySelectorAll("#userCards .card:not(.back)").length === 2);
   assert.equal(await smoke.locator("#gameplayPanel h1, #gameplayPanel h2").count(), 0);
-  assert.ok((await smoke.locator("#userCards").boundingBox()).width <= 1, "The held cards replace the flat card overlay");
   assert.equal(await smoke.locator("#agentCards .back").count(), 2);
+  assert.equal(await smoke.locator("#agentCards .card-face").count(), 0, "Hidden cards carry no rank or suit");
+  assert.equal(await smoke.locator("#board .board-slot").count(), 5);
   assert.equal(await smoke.locator("#modelStatus.ready").count(), 1);
   assert.equal(await smoke.locator("#advancedRaises").isDisabled(), true, "Legacy models do not invent a raise split");
-  assert.deepEqual([...handAssets].sort(), ["left.glb", "right.glb"], "Both local hand meshes load");
-  assert.equal(await smoke.locator(".hand-meta #potLabel").count(), 1, "Pot stays in the controls");
+  assert.equal(await smoke.locator("#pokerTable #potLabel").count(), 1, "The pot sits on the felt");
   assert.equal(await smoke.locator(".brand strong").textContent(), "Lard Plays Poker");
-  await smoke.waitForTimeout(700);
   await assertFits(smoke);
   await screenshot(smoke, "table-desktop");
   await smoke.close();
@@ -275,14 +279,12 @@ try {
   await page.addInitScript(() => { Math.random = () => .5; });
   await forceCalls(page);
   await page.goto(url);
-  await page.waitForSelector(".scene-ready");
   await waitForMove(page);
   assert.equal(await page.locator("#pot").textContent(), "1.5 BB");
   await page.locator("#callButton").click();
   assert.equal(await page.locator("#lastAction").textContent(), "You call 0.5 BB");
   assert.equal(await page.locator("#raiseSlider").isDisabled(), true, "Sizing must pause on the opponent's turn");
-  assert.equal(await page.locator("#tableScene").getAttribute("data-action"), "call");
-  await page.waitForSelector('#tableScene[data-animating="true"]');
+  assert.equal(await page.locator("#userTag").textContent(), "Call 0.5 BB");
   await page.waitForTimeout(140);
   await screenshot(page, "table-call-motion");
   await waitForMove(page);
@@ -290,7 +292,7 @@ try {
   for (const [street, count] of [["Flop", 3], ["Turn", 4], ["River", 5]]) {
     assert.equal(await page.locator("#street").textContent(), street);
     assert.equal(await page.locator("#board .card").count(), count);
-    assert.equal(await page.locator("#tableScene").getAttribute("data-board-count"), String(count));
+    assert.equal(await page.locator("#board .board-slot").count(), 5 - count);
     assert.equal(await page.locator("#agentCards .back").count(), 2);
     if (street === "Flop") {
       await page.waitForTimeout(700);
@@ -320,27 +322,28 @@ try {
   await page.waitForSelector("#finishedActions:not(.hidden)");
   assert.equal((await page.locator("#tableScene").boundingBox()).height, playingTableHeight, "Showdown must not resize the table mid-reveal");
   assert.equal(await page.locator("#agentCards .back").count(), 0);
-  assert.equal(await page.locator("#tableScene").getAttribute("data-revealed"), "true");
+  assert.equal(await page.locator("#agentCards .card-face").count(), 2, "Showdown turns Lard's cards over");
   const stacks = await page.locator("#userStack, #agentStack").allTextContents();
   assert.equal(stacks.reduce((sum, text) => sum + parseFloat(text), 0), 200, "Showdown conserves chips");
   await page.locator("#cancelNextHandButton").click();
   assert.equal(await page.locator("#nextHandCountdown").textContent(), "Auto-deal cancelled.");
-  await page.waitForSelector('#tableScene[data-animating="false"]');
+  await settle(page);
+  assert.ok(await page.locator('.seat-tag[data-kind="win"]').count() >= 1, "The winner is tagged at showdown");
   await screenshot(page, "table-showdown");
 
-  // A new hand replaces the scene and flips the dealer; raising moves chips.
+  // A new hand clears the table and moves the dealer button; raising moves chips.
   await page.locator("#newHandButton").click();
   await waitForMove(page);
   assert.equal(await page.locator("#handNumber").textContent(), "Hand 02");
   assert.equal(await page.locator("#userPosition").textContent(), "BB");
-  assert.equal(await page.locator("#tableScene").getAttribute("data-board-count"), "0");
+  assert.equal(await page.locator("#board .card").count(), 0);
+  assert.equal(await page.locator("#agentSeat.is-dealer").count(), 1);
   await page.locator('[data-size="1"]').click();
   const target = await page.locator("#raiseOutput").textContent();
   await page.locator("#raiseButton").click();
   assert.equal(await page.locator("#userBet strong").textContent(), target);
   assert.equal(await page.locator("#lastAction").textContent(), `You raise to ${target}`);
-  assert.equal(await page.locator("#tableScene").getAttribute("data-action"), "raise");
-  await page.waitForSelector('#tableScene[data-animating="true"]');
+  assert.equal(await page.locator("#userTag").textContent(), `Raise to ${target}`);
   await page.waitForTimeout(140);
   await screenshot(page, "table-raise-motion");
   await waitForMove(page);
@@ -363,14 +366,18 @@ try {
   await page.keyboard.press("f");
   await page.waitForSelector("#finishedActions:not(.hidden)");
   assert.equal(await page.locator("#lastAction").textContent(), "won by fold");
-  assert.equal(await page.locator("#tableScene").getAttribute("data-action"), "fold");
+  assert.equal(await page.locator("#userTag").textContent(), "Fold");
+  assert.match(await page.locator("#agentTag").textContent(), /^Wins /);
+  assert.equal(await page.locator("#userSeat.mucked").count(), 1);
   await page.locator("#cancelNextHandButton").click();
   // Interrupt the fold/payout; the next hand must clear every old motion.
   await page.locator("#newHandButton").click();
   await waitForMove(page);
-  await page.waitForSelector('#tableScene[data-animating="false"]');
-  assert.equal(await page.locator("#tableScene").getAttribute("data-board-count"), "0");
-  assert.equal(await page.locator("#tableScene").getAttribute("data-revealed"), "false");
+  await settle(page);
+  assert.equal(await page.locator("#board .card").count(), 0);
+  assert.equal(await page.locator("#agentCards .back").count(), 2);
+  assert.equal(await page.locator(".seat.mucked, .seat.hand-winner").count(), 0);
+  assert.equal(await page.locator("#userTag").textContent(), "");
   await screenshot(page, "table-after-interrupted-fold");
   // Full-stack transfers and the automatic runout must conserve the bankroll.
   await page.setViewportSize({ width: 320, height: 568 });
@@ -379,15 +386,15 @@ try {
   await page.locator("#raiseButton").click();
   await page.waitForSelector("#finishedActions:not(.hidden)");
   await page.locator("#cancelNextHandButton").click();
-  await page.waitForSelector('#tableScene[data-animating="false"]');
+  await settle(page);
   assert.equal((await page.locator("#tableScene").boundingBox()).height, phoneTableHeight, "Phone controls must keep the scene stable through showdown");
   const allInStacks = await page.locator("#userStack, #agentStack").allTextContents();
   assert.equal(allInStacks.reduce((sum, text) => sum + parseFloat(text), 0), 200);
-  assert.equal(await page.locator("#tableScene").getAttribute("data-board-count"), "5");
+  assert.equal(await page.locator("#board .card").count(), 5);
   await screenshot(page, "table-all-in");
   await page.close();
 
-  // A quick check must not cut a deal short; a new hand must cancel an old reveal.
+  // A quick check must not redeal cards already on the felt; a new hand must clear an old reveal.
   const motion = await pageFor();
   await motion.clock.install({ time: new Date("2026-10-03T12:00:00Z") });
   await motion.clock.pauseAt(new Date("2026-10-03T12:00:01Z"));
@@ -397,69 +404,50 @@ try {
   });
   await forceCalls(motion);
   await motion.goto(url);
-  await motion.waitForSelector(".scene-ready");
   await motion.clock.runFor(2100);
   await motion.locator("#callButton").click(); // Check the big blind and deal the flop.
   await motion.clock.runFor(60);
+  await motion.locator("#board .card").evaluateAll((cards) => cards.forEach((card) => { card.dataset.probe = "flop"; }));
   await motion.locator("#callButton").click(); // Check again while those cards are moving.
-  await motion.clock.runFor(760);
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-animating"), "true", "The deal continues after the check gesture finishes");
-  await screenshot(motion, "table-uninterrupted-deal");
-  await motion.clock.runFor(450);
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-animating"), "false", "The original deal finishes on schedule");
-  await motion.clock.runFor(1000);
-  await motion.locator("#callButton").click(); // Turn.
   await motion.clock.runFor(2100);
-  await motion.locator("#callButton").click(); // River and showdown.
-  await motion.clock.runFor(2250);
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-animating"), "true");
+  assert.equal(await motion.locator("#board .card").count(), 4);
+  assert.equal(await motion.locator('#board .card[data-probe="flop"]').count(), 3, "The flop stays put while the turn is dealt");
+  await screenshot(motion, "table-turn-deal");
+  await motion.locator("#callButton").click(); // Check the turn.
+  await motion.clock.runFor(2100);
+  await motion.locator("#callButton").click(); // Check the river; Lard checks behind.
+  await motion.clock.runFor(2100);
+  await motion.waitForSelector("#finishedActions:not(.hidden)");
+  assert.equal(await motion.locator("#agentCards .card-face").count(), 2);
   await screenshot(motion, "table-reveal-motion");
   await motion.locator("#cancelNextHandButton").click();
   await motion.locator("#newHandButton").click();
-  await motion.clock.runFor(1500);
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-board-count"), "0");
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-revealed"), "false");
-  assert.equal(await motion.locator("#tableScene").getAttribute("data-animating"), "false");
+  assert.equal(await motion.locator("#board .card").count(), 0);
+  assert.equal(await motion.locator("#agentCards .back").count(), 2);
+  assert.equal(await motion.locator(".seat.hand-winner, .seat-tag[data-kind=\"win\"]").count(), 0);
+  assert.equal(await motion.locator("#pokerTable").evaluate((table) => table.style.getPropertyValue("--settle")), "0ms");
   await motion.close();
 
-  // WebGL unavailable and context lost both leave a playable flat table.
-  const fallback = await pageFor({ viewport: { width: 390, height: 844 } });
-  await fallback.addInitScript(() => {
-    const getContext = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-      return type.startsWith("webgl") ? null : getContext.call(this, type, ...args);
-    };
-  });
-  await fallback.goto(url);
-  await fallback.waitForSelector("#sceneNotice:not(.hidden)");
-  await waitForMove(fallback);
-  assert.equal(await fallback.locator(".scene-ready").count(), 0);
-  assert.equal(await fallback.locator("#userCards .card").count(), 2);
-  await assertFits(fallback);
-  await screenshot(fallback, "table-fallback");
-  await fallback.locator("#foldButton").click();
-  await fallback.waitForSelector("#finishedActions:not(.hidden)");
-  await fallback.close();
-
-  const contextLoss = await pageFor();
-  await contextLoss.clock.install({ time: new Date("2026-10-03T12:00:00Z") });
-  await contextLoss.clock.pauseAt(new Date("2026-10-03T12:00:01Z"));
-  await contextLoss.goto(url);
-  await contextLoss.waitForSelector(".scene-ready");
-  await waitForMove(contextLoss);
-  await contextLoss.locator("#foldButton").click();
-  await contextLoss.waitForSelector("#finishedActions:not(.hidden)");
-  await contextLoss.emulateMedia({ reducedMotion: "reduce" });
-  await contextLoss.clock.runFor(30);
-  await contextLoss.waitForSelector('#tableScene[data-animating="false"]');
-  await screenshot(contextLoss, "table-reduced-motion-reveal");
-  await contextLoss.locator("#cancelNextHandButton").click();
-  await contextLoss.locator("#tableCanvas").evaluate((canvas) => canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true })));
-  await contextLoss.waitForSelector("#sceneNotice:not(.hidden)");
-  assert.equal(await contextLoss.locator(".scene-ready").count(), 0);
-  await contextLoss.close();
+  // Reduced motion still ends every animation, so bets clear. A folded Lard hand stays face down.
+  const reduced = await pageFor({ viewport: { width: 390, height: 844 }, reducedMotion: "reduce" });
+  await forceCalls(reduced, [1, 0, 0, 50_000]);
+  await reduced.goto(url);
+  await waitForMove(reduced);
+  await reduced.locator("#raiseButton").click();
+  await reduced.waitForSelector("#finishedActions:not(.hidden)");
+  await reduced.locator("#cancelNextHandButton").click();
+  await settle(reduced);
+  assert.equal(await reduced.locator("#userBet.hidden, #agentBet.hidden").count(), 2, "Collected bets leave the felt");
+  assert.equal(await reduced.locator("#agentCards .back").count(), 2, "A folded hand stays face down");
+  assert.equal(await reduced.locator("#agentCards .card-face").count(), 0);
+  assert.equal(await reduced.locator("#agentSeat.mucked").count(), 1);
+  assert.equal(await reduced.locator("#agentTag").textContent(), "Fold");
+  assert.match(await reduced.locator("#userTag").textContent(), /^Wins /);
+  await assertFits(reduced);
+  await screenshot(reduced, "table-reduced-motion-fold");
+  await reduced.close();
   assert.deepEqual(errors, [], "No uncaught browser errors");
-  console.log("Browser checks passed: all streets, bets, showdown, fold, study, mobile, reduced motion, and WebGL fallback.");
+  console.log("Browser checks passed: all streets, bets, showdown, folds, study, mobile, motion, and reduced motion.");
 } finally {
   await browser.close();
   server.close();

@@ -2,7 +2,11 @@ import { bestHand, blendSparseStrategy, buildPostflopBucket, compareScore, findP
 
 const RANKS = "23456789TJQKA";
 const SUITS = "cdhs";
-const SUIT_GLYPH = { c: "♣", d: "♦", h: "♥", s: "♠" };
+// U+FE0E keeps iOS from drawing hearts and diamonds as emoji.
+const SUIT_GLYPH = { c: "♣︎", d: "♦︎", h: "♥︎", s: "♠︎" };
+const SUIT_NAME = { c: "clubs", d: "diamonds", h: "hearts", s: "spades" };
+const RANK_NAME = { T: "10", J: "Jack", Q: "Queen", K: "King", A: "Ace" };
+const MOTION_MS = { deal: 420, flip: 560, turn: 520 };
 const STREET_NAMES = ["Preflop", "Flop", "Turn", "River"];
 const ACTIONS = ["fold", "check/call", "raise"];
 const STORAGE_KEY = "lard-plays-poker-progress-v1";
@@ -17,7 +21,7 @@ const ui = Object.fromEntries([
   "modelStatus", "nodesetSelect", "agentSeat", "userSeat", "agentStack", "userStack", "agentPosition", "userPosition", "agentCards", "userCards",
   "agentBet", "userBet", "pot", "board", "message", "street", "toCall", "lastAction", "actions",
   "foldButton", "callButton", "raiseButton", "raiseSlider", "raiseOutput", "finishedActions", "newHandButton", "cancelNextHandButton",
-  "newHandTop", "newGameTop", "resultDetail", "nextHandCountdown", "rangePosition", "rangeHistory", "rangeStack", "rangeSize", "rangeGrid", "rangeFold", "rangeCall", "rangeRaise",
+  "newHandTop", "newGameTop", "nextHandCountdown", "pokerTable", "controlPanel", "agentTag", "userTag", "rangePosition", "rangeHistory", "rangeStack", "rangeSize", "rangeGrid", "rangeFold", "rangeCall", "rangeRaise",
   "foldBar", "callBar", "raiseBar", "rangeDetail", "spotCoverage", "advancedRaises", "raiseBreakdown",
   "rangeSmallRaise", "rangePotRaise", "rangeAllIn", "smallRaiseBar", "potRaiseBar", "allInBar",
   "arenaForm", "arenaA", "arenaB", "arenaHands", "arenaSeed", "arenaRun", "arenaStatus", "arenaResult",
@@ -39,20 +43,8 @@ let nextHandTimeout = null;
 let nextHandTicker = null;
 let nextHandDeadline = 0;
 let nextHandCancelled = false;
-let tableScene = null;
-
-const sceneHost = $("tableScene");
-sceneHost.addEventListener("scene-unavailable", () => {
-  tableScene = null;
-  $("sceneNotice").classList.remove("hidden");
-});
-import("./table-scene.bundle.js").then(async ({ createTableScene }) => {
-  tableScene = await createTableScene($("tableCanvas"), sceneHost);
-  if (game) tableScene.update(game);
-}).catch((error) => {
-  console.warn("The 3D table could not be started:", error);
-  $("sceneNotice").classList.remove("hidden");
-});
+// Display-only memory of what the table last drew, so renders animate changes.
+const drawn = { game: null, finished: false, street: 0, actions: 0, tags: {} };
 
 function loadProgress() {
   try {
@@ -264,12 +256,121 @@ function finishHand(winner, reason, potAlreadyCollected = false) {
 function name(player) { return player === game.user ? "You" : "Lard"; }
 function actionText(player, verb) { return `${name(player)} ${verb}${player === game.user ? "" : "s"}`; }
 
-function cardMarkup(card, hidden = false) {
-  if (hidden) return '<span class="card back" aria-label="Hidden card"></span>';
-  const [rank, suit] = card;
-  const suitName = { c: "clubs", d: "diamonds", h: "hearts", s: "spades" }[suit];
-  const rankName = { T: "10", J: "Jack", Q: "Queen", K: "King", A: "Ace" }[rank] || rank;
-  return `<span class="card ${suit === "h" || suit === "d" ? "red" : ""}" aria-label="${rankName} of ${suitName}">${rank === "T" ? "10" : rank}<small>${SUIT_GLYPH[suit]}</small></span>`;
+// A hidden card carries no rank or suit, so the DOM never reveals it early.
+function cardElement(card, motion, delay) {
+  const element = document.createElement("span");
+  element.dataset.key = card || "back";
+  element.setAttribute("role", "img");
+  if (card) {
+    const [rank, suit] = card;
+    const glyph = SUIT_GLYPH[suit];
+    element.className = `card${suit === "h" || suit === "d" ? " red" : ""}`;
+    element.setAttribute("aria-label", `${RANK_NAME[rank] || rank} of ${SUIT_NAME[suit]}`);
+    element.innerHTML = `<span class="card-face" aria-hidden="true"><b>${rank === "T" ? "10" : rank}</b><i>${glyph}</i><em>${glyph}</em></span><span class="card-back"></span>`;
+  } else {
+    element.className = "card back";
+    element.setAttribute("aria-label", "Hidden card");
+    element.innerHTML = '<span class="card-back"></span>';
+  }
+  if (motion) {
+    element.classList.add(motion);
+    element.style.setProperty("--delay", `${delay}ms`);
+  }
+  return element;
+}
+
+// Replace only the cards that changed so cards already on the felt stay put.
+// Returns when the last new animation finishes, in milliseconds from now.
+function syncCards(container, keys, motionFor) {
+  const current = [...container.children];
+  let settle = 0;
+  keys.forEach((key, index) => {
+    const previous = current[index];
+    if (previous?.dataset.key === key) return;
+    const [motion, delay] = motionFor(index, previous?.dataset.key);
+    let element;
+    if (key === "slot") {
+      element = document.createElement("span");
+      element.className = "board-slot";
+      element.dataset.key = key;
+    } else element = cardElement(key === "back" ? null : key, motion, delay);
+    if (motion) settle = Math.max(settle, delay + MOTION_MS[motion]);
+    if (previous) previous.replaceWith(element);
+    else container.append(element);
+  });
+  current.slice(keys.length).forEach((element) => element.remove());
+  return settle;
+}
+
+function replay(element, className) {
+  element.classList.remove(className);
+  void element.offsetWidth;
+  element.classList.add(className);
+}
+
+function renderTable() {
+  const { user, agent } = game;
+  if (drawn.game !== game) {
+    for (const container of [ui.userCards, ui.agentCards, ui.board]) container.replaceChildren();
+    Object.assign(drawn, { game, finished: false, street: game.street, actions: game.publicHistory.length, tags: {} });
+    ui.pokerTable.style.setProperty("--settle", "0ms");
+  }
+  const folded = game.finished && game.histories[game.street].at(-1) === "fold" ? 1 - game.winner : null;
+  // As at a real table, a folded hand stays face down.
+  const agentKeys = game.reveal && folded !== agent ? game.hole[agent] : ["back", "back"];
+  let settle = syncCards(ui.agentCards, agentKeys, (index, previous) => previous === "back" ? ["flip", index * 140] : ["deal", index * 240]);
+  settle = Math.max(settle, syncCards(ui.userCards, game.hole[user], (index) => ["deal", 120 + index * 240]));
+  let dealt = 0;
+  const boardKeys = Array.from({ length: 5 }, (_, index) => game.board[index] || "slot");
+  settle = Math.max(settle, syncCards(ui.board, boardKeys, (index) => {
+    if (index >= game.board.length) return [null, 0];
+    // On an all-in runout, pause between the flop, turn, and river.
+    const delay = dealt * 110 + (index >= 3 && dealt ? (index - 2) * 380 : 0);
+    dealt++;
+    return ["turn", delay];
+  }));
+  // Hold the winner's highlight until every card has landed.
+  if (game.finished && !drawn.finished) ui.pokerTable.style.setProperty("--settle", `${settle}ms`);
+  drawn.finished = game.finished;
+  ui.agentSeat.classList.toggle("mucked", folded === agent);
+  ui.userSeat.classList.toggle("mucked", folded === user);
+  ui.agentSeat.classList.toggle("is-dealer", agent === 1);
+  ui.userSeat.classList.toggle("is-dealer", user === 1);
+  renderTags(folded);
+}
+
+// Each seat shows its latest action on the current street.
+function renderTags(folded) {
+  if (drawn.street !== game.street) {
+    Object.assign(drawn, { street: game.street, actions: game.publicHistory.length, tags: {} });
+  } else if (drawn.actions !== game.publicHistory.length) {
+    drawn.actions = game.publicHistory.length;
+    const [, who, verb, rest] = game.lastAction.match(/^(You|Lard) (\w+)(.*)$/) || [];
+    if (who) {
+      const kind = who === "Lard" ? verb.replace(/s$/, "") : verb;
+      drawn.tags[who === "You" ? game.user : game.agent] = { kind, text: kind[0].toUpperCase() + kind.slice(1) + rest };
+    }
+  }
+  let tags = drawn.tags;
+  if (game.finished) {
+    tags = {};
+    if (game.winner === null) tags[game.user] = tags[game.agent] = { kind:"win", text:"Split pot" };
+    else tags[game.winner] = { kind:"win", text:`Wins ${fmt(game.pot)}` };
+    if (folded !== null) tags[folded] = { kind:"fold", text:"Fold" };
+  }
+  const thinking = !game.finished && game.actor === game.agent;
+  setTag(ui.agentTag, thinking ? { kind:"thinking", text:"" } : tags[game.agent]);
+  setTag(ui.userTag, tags[game.user]);
+}
+
+function setTag(element, tag) {
+  const signature = tag ? `${tag.kind}:${tag.text}` : "";
+  if (element.dataset.signature === signature) return;
+  element.dataset.signature = signature;
+  element.dataset.kind = tag?.kind || "";
+  if (tag?.kind === "thinking") element.innerHTML = "<i></i><i></i><i></i>";
+  else element.textContent = tag?.text || "";
+  if (tag) replay(element, "pop");
 }
 
 function render() {
@@ -281,9 +382,7 @@ function render() {
   ui.agentSeat.classList.toggle("to-act", !game.finished && game.actor === agent);
   ui.userSeat.classList.toggle("hand-winner", game.finished && game.winner === user);
   ui.agentSeat.classList.toggle("hand-winner", game.finished && game.winner === agent);
-  ui.userCards.innerHTML = game.hole[user].map((card) => cardMarkup(card)).join("");
-  ui.agentCards.innerHTML = game.hole[agent].map((card) => cardMarkup(card, !game.reveal)).join("");
-  ui.board.innerHTML = game.board.map((card) => cardMarkup(card)).join("") + Array.from({ length: 5 - game.board.length }, () => '<span class="board-slot"></span>').join("");
+  renderTable();
   ui.pot.textContent = fmt(game.pot + game.bets[0] + game.bets[1]);
   renderBet(ui.userBet, game.bets[user]); renderBet(ui.agentBet, game.bets[agent]);
   ui.street.textContent = STREET_NAMES[game.street];
@@ -293,9 +392,9 @@ function render() {
   const call = userTurn ? toCall(user) : 0;
   ui.toCall.textContent = fmt(call);
   ui.message.textContent = game.finished ? game.result : game.actor === user ? "Your move" : "Lard is thinking…";
+  ui.controlPanel.dataset.state = game.finished ? "done" : userTurn ? "you" : "lard";
   ui.actions.classList.toggle("hidden", game.finished);
   ui.finishedActions.classList.toggle("hidden", !game.finished);
-  ui.resultDetail.textContent = game.finished ? game.lastAction : "";
   const gameOver = game.finished && bankroll.some((stack) => stack < 1);
   ui.newHandButton.textContent = gameOver ? "Start a new game" : "Deal now";
   ui.cancelNextHandButton.classList.toggle("hidden", gameOver || nextHandTimeout === null);
@@ -307,13 +406,26 @@ function render() {
   ui.raiseSlider.disabled = !userTurn;
   document.querySelectorAll("[data-size]").forEach((button) => { button.disabled = !userTurn; });
   if (userTurn) configureRaise();
-  tableScene?.update(game);
 }
 
 function renderBet(element, amount) {
-  element.classList.toggle("hidden", amount <= 0);
-  element.querySelector("strong").textContent = fmt(amount);
+  const previous = Number(element.dataset.amount || 0);
+  element.dataset.amount = amount;
+  if (amount > 0) {
+    element.querySelector("strong").textContent = fmt(amount);
+    element.classList.remove("hidden", "collect");
+    if (amount !== previous) replay(element, "bump");
+  } else if (previous > 0) {
+    // Slide the chips into the pot; the animationend handler hides them.
+    element.classList.remove("bump");
+    element.classList.add("collect");
+  } else if (!element.classList.contains("collect")) element.classList.add("hidden");
 }
+for (const bet of [ui.userBet, ui.agentBet]) bet.addEventListener("animationend", (event) => {
+  if (event.animationName !== "collect") return;
+  bet.classList.remove("collect");
+  bet.classList.add("hidden");
+});
 
 function configureRaise() {
   const min = minRaiseTo(), max = maxRaiseTo();
