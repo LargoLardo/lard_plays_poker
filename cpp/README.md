@@ -73,7 +73,7 @@ Select **V3** (the V5 model) in the existing browser via **••• → Nodeset
 Play uses a persistent native inference process with the embedded abstraction;
 it sends only the agent's cards, visible board, and public actions. Study shows
 a preflop projection combining the raise choices, excluding each source node
-below 1,000 visits before aggregation. Study's **Advanced raises** option shows
+below 1,000 visits before aggregation. Study's **Split raise sizes** option shows
 the saved small/pot/all-in distribution, both per hand and for the selected
 range. The split percentages are conditional on raising. Postflop policies
 stay native, so no
