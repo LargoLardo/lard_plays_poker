@@ -48,7 +48,9 @@ class CppTrainingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.engine = build(test=True)
         build()
-        subprocess.run([str(cls.engine)], cwd=ROOT, check=True, capture_output=True)
+        result = subprocess.run([str(cls.engine)], cwd=ROOT, capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(f'C++ unit tests exited with {result.returncode}\n{result.stdout}{result.stderr}')
 
     def test_evaluator_matches_treys_for_5_6_7_cards(self):
         rng = random.Random(8)
