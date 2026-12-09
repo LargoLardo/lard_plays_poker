@@ -53,8 +53,12 @@ void unit_tests() {
     });
     fs::remove(path);
     Trainer limited(false, 10, 9, budget, 1);
+    // Train the small blind, who acts first: all of its actions are explored, so the
+    // hand always needs more than one node. Training the big blind would sample the
+    // small blind's move, and a sampled fold fits in one node on some standard libraries.
+    limited.iterations = 1;
     auto before = limited.rng;
-    assert(!limited.step() && limited.iterations == 0 && limited.nodes.size() == 0 && limited.rng == before);
+    assert(!limited.step() && limited.iterations == 1 && limited.nodes.size() == 0 && limited.rng == before);
     Trainer parallel(false, 10, 9, budget, 0), parallel_copy(false, 10, 9, budget, 0);
     parallel.workers = parallel_copy.workers = 3;
     parallel.chunk_size = parallel_copy.chunk_size = 4;

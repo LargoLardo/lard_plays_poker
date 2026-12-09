@@ -103,7 +103,7 @@ try {
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto(url);
   await page.waitForSelector("#modelStatus.ready", { state:"attached" });
-  assert.deepEqual(await page.locator("#nodesetSelect option").allTextContents(), ["V1 · 10M", "V2 · 500M", "V3 · 968.272M"]);
+  assert.deepEqual(await page.locator("#nodesetSelect option").allTextContents(), ["V1 · 10M", "V2 · 500M", "V3 · 1000M"]);
   assert.equal(await page.locator("#arenaRun").isDisabled(), false, "Hosted catalog enables the deployed arena");
   assert.equal(await page.locator("#arenaHands").getAttribute("max"), "100000");
   const before = decisions;
